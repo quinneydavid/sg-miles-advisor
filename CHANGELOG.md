@@ -6,6 +6,7 @@
   - **"How to pay here"** ranks every way with your best card for it (for the price, when one is entered) and names the best. Each row switches to that way. CardUp is listed last with what each mile costs, and is compared only for bills (utilities, telco, insurance, rent, education, medical, government and tax, condo fees) or a shop whose type isn't known.
   - The bot's lookup answer lists the same ways.
 - Pay has a **Check** button beside the shop name; before, only the keyboard's Enter key started the search.
+- Shop names written with underscores match their card rules. A Singapore Airlines booking shows as SIA_SGP_SGD_SGD_ECOM: the KrisFlyer UOB rule looks for SIA as a word, and an underscore counted as part of the word. So it earned the 1.2 base rate instead of 3 mpd. Underscores now read as spaces for every shop-name rule, and past purchases are valued again.
 
 ## 0.10.20
 - Statement PDFs that open without a password are read. Many banks encrypt their PDFs with an empty password: it only restricts printing or copying, and any PDF viewer opens them without asking. The app tried only the saved passwords and never the empty one. So such a PDF in the drop folder went to failed/ as "password-protected", and on the Statements page it was refused unless a password was typed.
