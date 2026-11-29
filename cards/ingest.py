@@ -283,7 +283,7 @@ def statement_file(conn, person, st, data):
         r = PdfReader(io.BytesIO(data))
         pw = ""
         if r.is_encrypted:
-            pw = next((p for p in st["pdf_passwords"] if r.decrypt(p)), None)
+            pw = next((p for p in ["", *st["pdf_passwords"]] if statements.opens(PdfReader(io.BytesIO(data)), p)), None)
             if pw is None:
                 return "pdf password unknown"
         sid, already = statements.start(conn, person, data, pw, None, wait=True)
@@ -302,6 +302,7 @@ def run_files(conn, person, stats):
     st = settings(conn, person)
     for sub in ("done", "failed"):
         os.makedirs(os.path.join(root, sub), exist_ok=True)
+    retry_locked_pdfs(conn, person, st, root)
     for name in sorted(os.listdir(root)):
         path = os.path.join(root, name)
         low = name.lower()
@@ -313,7 +314,7 @@ def run_files(conn, person, stats):
             res = statement_file(conn, person, st, data)
             stats[res] += 1
             ok = res in ("statement read", "duplicate file")
-            why = None if ok else {"pdf password unknown": "The PDF is password-protected and none of your saved passwords opened it. Add it in "
+            why = None if ok else {"pdf password unknown": LOCKED + " and none of your saved passwords opened it. Add it in "
                                                            "Settings in the app, then move the file back here.",
                                    "not a pdf": "This isn't a PDF file."}.get(res, "It couldn't be read. Try uploading it on the Statements page.")
         else:
@@ -323,6 +324,32 @@ def run_files(conn, person, stats):
         if why:
             with open(dest + ".txt", "w") as f:
                 f.write(why + "\n")
+
+
+PDF_OPENER = 2   # raise when the way PDFs are opened changes (2: the empty password is tried): set-aside PDFs are tried again
+LOCKED = "The PDF is password-protected"
+
+
+def retry_locked_pdfs(conn, person, st, root):
+    """A PDF set aside in failed/ because no saved password opened it goes back into the folder by itself once that
+    could change: a PDF password was saved since, or the app opens PDFs better. Nothing else in failed/ is touched."""
+    mark_ = [PDF_OPENER, len(st["pdf_passwords"]), crypto.hmac_hex(conn, "pdf-passwords", "\n".join(st["pdf_passwords"]).encode())]
+    if st.get("pdf_tried") == mark_:
+        return
+    failed = os.path.join(root, "failed")
+    for name in sorted(os.listdir(failed)):
+        note = os.path.join(failed, name + ".txt")
+        if not name.lower().endswith(".pdf") or not os.path.isfile(note):
+            continue
+        with open(note) as f:
+            if not f.read().startswith(LOCKED):
+                continue
+        if not os.path.exists(os.path.join(root, name)):
+            shutil.move(os.path.join(failed, name), os.path.join(root, name))
+            os.remove(note)
+    st["pdf_tried"] = mark_
+    save_settings(conn, person, st)
+    conn.commit()
 
 
 def screenshot_file(conn, person, st, path, stats):
