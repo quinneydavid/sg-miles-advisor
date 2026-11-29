@@ -312,13 +312,34 @@ CURRENCIES = ["SGD", "USD", "EUR", "GBP", "JPY", "AUD", "NZD", "MYR", "THB", "ID
               "INR", "CHF", "CAD", "AED"]
 
 
-def fix(line, fixes):
-    """Apply the person's saved correction for the line's shop (fixes: {shop key: {"currency", "mcc", ...}}), in place.
-    A correction counts for every purchase at that shop, earlier ones too: what currency a shop charges in and what
-    kind of shop it is do not change with the date. -> the line."""
+MPD_MAX = 30.0       # the most miles per S$ a correction may say (the best real bonuses are 10)
+NOLEARN = "#nolearn"  # in fixes: ["card|mcc", ...] the person said not to apply to other shops (no shop key starts with #)
+
+
+def learned(fixes):
+    """Miles per S$ learned from the person's corrections: {(card, shop type): (rate, shops)} where at least two shops'
+    corrections on that card and shop type say the same rate and none says another. Applies to the other shops of that
+    type on that card, unless the person switched it off."""
+    off = set((fixes or {}).get(NOLEARN) or [])
+    seen = {}
+    for k, v in (fixes or {}).items():
+        if k.startswith("#") or not isinstance(v, dict):
+            continue
+        for cid, o in (v.get("mpd") or {}).items():
+            if o.get("mcc"):
+                seen.setdefault((cid, o["mcc"]), []).append(float(o["rate"]))
+    return {k: (r[0], len(r)) for k, r in seen.items() if len(r) >= 2 and len(set(r)) == 1 and f"{k[0]}|{k[1]}" not in off}
+
+
+def fix(line, fixes, learned_rates=None):
+    """Apply the person's saved correction for the line's shop (fixes: {shop key: {"currency", "mcc", "mpd", ...}}), in
+    place. A correction counts for every purchase at that shop, earlier ones too: what currency a shop charges in and
+    what kind of shop it is do not change with the date. "mpd" {card: {"rate", "mcc", "was"}}: the miles per S$ that
+    card really gave there -> line["mpd_fix"] {"rate", "src": "you"}; failing that, a rate learned from other shops of
+    the same type on the same card (learned) -> {"rate", "src": "learned", "shops"}. -> the line."""
     f = saved_for(fixes, line.get("merchant"))
     if not f:
-        return line
+        return _learned_rate(line, fixes, learned_rates)
     cur = f.get("currency")
     if cur == "SGD":
         line.update(currency="SGD", fcy=False, est=False, fcy_amount=None)
@@ -326,22 +347,46 @@ def fix(line, fixes):
         line.update(currency=cur, fcy=True)
     if f.get("mcc") and re.fullmatch(r"\d{4}", f["mcc"]):
         line.update(mcc=f["mcc"], mcc_src="your correction")
-    line["fixed"] = True
+    if f.get("currency") or f.get("mcc"):
+        line["fixed"] = True
+    o = (f.get("mpd") or {}).get(line.get("card_id"))
+    if o:
+        line["mpd_fix"] = {"rate": float(o["rate"]), "src": "you", "was": o.get("was")}
+        return line
+    return _learned_rate(line, fixes, learned_rates)
+
+
+def _learned_rate(line, fixes, learned_rates):
+    hit = (learned(fixes) if learned_rates is None else learned_rates).get((line.get("card_id"), line.get("mcc")))
+    if hit:
+        line["mpd_fix"] = {"rate": hit[0], "src": "learned", "shops": hit[1]}
     return line
 
 
-def remember_fix(fixes, merchant, currency=None, mcc=None):
+def remember_fix(fixes, merchant, currency=None, mcc=None, card=None, mpd=..., line_mcc=None, was=None):
     """Save the person's correction for the shop of this line: the currency (one of CURRENCIES) and the shop type (4
-    digits). An empty value leaves that part to the bank's line and the shop list. -> the shop key, or None."""
+    digits). An empty value leaves that part to the bank's line and the shop list. With a card: mpd = the miles per S$
+    that card really gave at this shop (None clears it; left out = unchanged), kept with the shop type it was seen under
+    (line_mcc, for learning) and what the rules gave (was). -> the shop key, or None."""
     key = shop_key(merchant)
     if not key:
         return None
+    prev = saved_for(fixes, merchant) or {}
     _drop_old(fixes, merchant, key)
+    rates = dict(prev.get("mpd") or {})
+    if card and mpd is not ...:
+        if mpd is None:
+            rates.pop(card, None)
+        else:
+            rates[card] = {"rate": round(float(mpd), 2), "mcc": line_mcc if line_mcc and re.fullmatch(r"\d{4}", line_mcc) else None,
+                           "was": round(float(was), 2) if was is not None else None}
     entry = {}
     if currency in CURRENCIES:
         entry["currency"] = currency
     if mcc and re.fullmatch(r"\d{4}", mcc):
         entry["mcc"] = mcc
+    if rates:
+        entry["mpd"] = rates
     if entry:
         fixes[key] = {**entry, "name": squash(merchant)[:40]}
     else:

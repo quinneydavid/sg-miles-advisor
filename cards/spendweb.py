@@ -54,7 +54,7 @@ def post_paid(conn, form, person):
     return back
 
 
-def fix_form(x, how, fixed, back):
+def fix_form(x, how, fixed, back, card_name="this card", cashback=False):
     """"Fix this purchase": the way it was paid (unless the bank's line says), the currency it was charged in and the
     shop type. Saved for the shop, so the next purchase there is read the same way."""
     w = h()
@@ -76,8 +76,27 @@ def fix_form(x, how, fixed, back):
             f"{ch}<label>Charged in <select name=cur>{cur_opts}</select></label>"
             f"<label>Shop type <input name=mcc value='{e(x.get('mcc') or '')}' inputmode=numeric pattern='\\d{{4}}' maxlength=4 size=5 "
             "placeholder=MCC></label> <a href=/mcc target=_blank><small>look up a shop type</small></a>"
+            + mpd_field(x, card_name, cashback) +
             f"<button class='quiet sm'>Save for {e(key.title())}</button></form>"
             "<small class=muted>Used for every purchase at this shop, now and later. Settings › Corrections lists them.</small></details>")
+
+
+def mpd_field(x, card_name, cashback):
+    """What the card really gave at this shop, when the app's rules got it wrong: filled with the person's own figure
+    when they gave one (empty clears it), else blank with what the rules give as the hint."""
+    w = h()
+    e = w.e
+    fx = x.get("mpd_fix") or {}
+    mine = fx.get("rate") if fx.get("src") == "you" else None
+    rules = fx.get("was") if mine is not None else (None if fx else (x["actual"] / x["amount"] if x.get("amount") else None))
+    unit = "% back" if cashback else "miles per S$"
+    hint = (f"learned: {fx['rate']:g} from {fx['shops']} of your shops of this type" if fx.get("src") == "learned"
+            else f"rules: {rules:.2f}".rstrip("0").rstrip(".") if rules is not None else "")
+    return (f"<label>Earned on {e(card_name)} <input name=mpd value='{'' if mine is None else f'{mine:g}'}' inputmode=decimal "
+            f"size=5 placeholder='{e(hint.split(': ')[-1].split(' ')[0] if hint else '')}'> {unit}</label>"
+            f"<input type=hidden name=mpd_shown value=1>"
+            + (f"<input type=hidden name=was value='{rules:.4f}'>" if rules is not None else "")
+            + (f" <small class=muted>{e(hint)}</small>" if hint else ""))
 
 
 def post_fix(conn, form, person):
@@ -92,7 +111,20 @@ def post_fix(conn, form, person):
     get = lambda k: (form.get(k) or [""])[0].strip()
     st = ingest.settings(conn, person["id"])
     fixes = dict(st.get("fixes") or {})
-    pipeline.remember_fix(fixes, ln.get("merchant"), get("cur").upper(), get("mcc"))
+    mpd = ...   # the miles per S$ field: left out = unchanged, empty = cleared, else the person's figure
+    if get("mpd_shown"):
+        raw = get("mpd").replace(",", ".")
+        try:
+            v = float(raw) if raw else None
+            mpd = v if v is None or 0 <= v <= pipeline.MPD_MAX else ...
+        except ValueError:
+            mpd = ...
+    try:
+        was = float(get("was")) if get("was") else None
+    except ValueError:
+        was = None
+    pipeline.remember_fix(fixes, ln.get("merchant"), get("cur").upper(), get("mcc"), card=ln.get("card_id"), mpd=mpd,
+                          line_mcc=get("mcc") or ln.get("mcc"), was=was)
     st["fixes"] = fixes
     if "ch" in form or get("ch_shown"):
         mem = dict(st.get("paid") or {})
@@ -373,12 +405,15 @@ def lines_page(conn, q, person):
                  f" (from the {e(x.get('mcc_src'))})" if x.get("mcc_src") else "") +
                 (" · online" if x.get("online") else "") + (f" · {e(x.get('currency'))}" if x.get("fcy") else "") +
                 (" · corrected by you" if x.get("fixed") else "") +
+                (" · miles per S$ set by you" if (x.get("mpd_fix") or {}).get("src") == "you" else
+                 f" · miles per S$ learned from {x['mpd_fix']['shops']} of your corrections" if x.get("mpd_fix") else "") +
                 (f" {num(x['fcy_amount'], 2)}" if x.get("fcy") and x.get("fcy_amount") else "") +
                 (" · estimated, statement pending" if x.get("est") else "") +
                 (" · match day, result not in yet: this may rise" if x.get("match_pending") else ""))
         how = x.get("pay") or ("online" if x.get("online") else None)
         fixed = x.get("paid_src") == "bank" and x.get("pay")   # the bank's line says it: not the person's to change
-        paid = fix_form(x, how, fixed, f"/spend/lines?month={cur}" + (f"&card={one}" if one else ""))
+        paid = fix_form(x, how, fixed, f"/spend/lines?month={cur}" + (f"&card={one}" if one else ""),
+                        card(x["card_id"])["name"], card(x["card_id"]).get("kind") == "cashback")
         meta += f" · paid: {e(dict(pipeline.CHANNELS).get(how, 'your usual way'))} ({e(pipeline.PAID_SRC.get(x.get('paid_src'), 'your usual way'))})"
         quick = ""
         if check:
@@ -396,8 +431,11 @@ def lines_page(conn, q, person):
                                              f"{alts(wa, x['actual'], x['amount'])}</p>")
         rate = x["actual"] / x["amount"] if x["amount"] else 0.0
         tone = "ok" if rate >= 3 else ("warn" if rate < 1 else "")
+        fx = x.get("mpd_fix") or {}
+        said = (f" Your figure{'' if fx.get('was') is None else '; the rules give ' + per(fx['was'], 1)}." if fx.get("src") == "you" else
+                f" Learned from {fx['shops']} of your corrections on this card and shop type (Settings › Corrections)." if fx else "")
         sums = (f"<p><b>{amount} × {per(x['actual'], x['amount'])} miles per S$ = {num(x['actual'], 0)} miles</b> on "
-                f"{e(card(x['card_id'])['name'])}.</p>")
+                f"{e(card(x['card_id'])['name'])}.{e(said)}</p>")
         ms = x.get("min_state")
         if ms:
             pct = min(100, round(100 * ms["spent"] / ms["min"])) if ms["min"] else 0
