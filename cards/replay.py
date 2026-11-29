@@ -108,6 +108,9 @@ class Wallet:
     def earn(self, cid, line, consume=False):
         """Miles(-equivalent) this card gives the line, honouring cap room. Returns (miles, rule, overflow).
         Most (card, purchase) pairs have no bonus rule at all: those return on the short path, base rate only."""
+        fx = line.get("mpd_fix")
+        if fx and cid == line.get("card_id") and cid in self.cards:
+            return self._corrected(cid, line, fx, consume)
         mcc, fcy, d = line.get("mcc"), bool(line.get("fcy")), line["date"]
         # how this line was paid: what its source or the person says (pipeline.paid), else the person's usual way
         pay = line.get("pay") or ("online" if line.get("online") else self.store)
@@ -199,6 +202,20 @@ class Wallet:
             if isinstance(rule["match"], dict) and rule["match"].get("match_day"):
                 self.mdays[(cid, rule["bucket"], ym(d))].add(d)
         return miles, rule, over
+
+    def _corrected(self, cid, line, fx, consume):
+        """The card the purchase was on, at the miles per S$ the person says it really gave (pipeline.fix). Above the
+        card's base rate it was a bonus: the bonus the rules would have used takes its room from that bonus's limit,
+        as the bank's would; at or below it, no limit is touched."""
+        c = self.cards[cid]
+        f = 1 / CENTS_PER_MILE if c["kind"] == "cashback" else 1.0
+        base = float((c["base_fcy"] if line.get("fcy") else c["base_sgd"]) or 0)
+        rate, rule = float(fx["rate"]), None
+        if rate > base:
+            plain = {k: v for k, v in line.items() if k != "mpd_fix"}
+            rule = self.earn(cid, plain, consume=consume)[1]
+        self.pending = False
+        return line["amount"] * rate * f, rule, None
 
     def ranked(self, line, ids, n=3):
         """Top n cards for the line at this moment (cap room as it stands), best first: [(miles, card id)]."""
@@ -462,6 +479,8 @@ def min_states(base, out, card_lines, off):
         cid = x.get("card_id")
         if cid not in base.cards or not x["amount"] or (x.get("mcc") and x["mcc"] in base.excl.get(cid, ())):
             continue
+        if x.get("mpd_fix"):
+            continue   # the person said what it earned
         best = None
         for r in base.rules.get(cid, []):
             if not r.get("min_spend") or not isinstance(r.get("match"), dict):

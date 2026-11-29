@@ -58,9 +58,9 @@ def test_a_correction_mends_the_rule_for_past_purchases_too(pg):
     assert [r["id"] for r in rows] == [old["id"]] and rows[0]["valid_to"] is None
     assert "KRIS\\s*PAY" in rows[0]["match"]["merchant"][0] and str(rows[0]["valid_from"]) == "2026-01-01"
     # the same kind of change on a bucket without "correction": a new version from today
-    old = conn.execute(q, ("uob_krisflyer_cc", "accelerated")).fetchall()[-1]
+    old = conn.execute(q, ("uob_visa_signature", "local")).fetchall()[-1]
     conn.execute("UPDATE card_rules SET rate = 2.0 WHERE id = %s", (old["id"],))
     conn.commit()
     seed.seed(conn)
-    rows = conn.execute(q, ("uob_krisflyer_cc", "accelerated")).fetchall()
+    rows = conn.execute(q, ("uob_visa_signature", "local")).fetchall()
     assert len(rows) == 2 and rows[0]["valid_to"] is not None and rows[1]["valid_to"] is None

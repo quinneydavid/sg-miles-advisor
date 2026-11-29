@@ -204,3 +204,40 @@ def test_krisflyer_uob_kris_plus_payments_earn_three():
         assert rate == 3.0 and rule["bucket"] == "sia", name
     p = {"merchant": "KRISTAL CAFE", "pay": "mobile", "fcy": False, "mcc": "5999", "today": D(9)}
     assert engine.rate_card(card, rules, set(), p)[1] is None
+
+
+def test_foodpanda_written_with_a_space_is_a_yuu_shop():
+    """Anna's lines: FP*FOOD PANDA on DBS yuu Visa earned the 0.14 base rate; it is a yuu shop (2.78, 10 with the target)."""
+    w, card, rules = wallet("dbs_yuu_visa_card")
+    for name in ("FP*FOOD PANDA", "FOODPANDA SINGAPORE", "FP* FOOD PANDA SG", "PANDAMART"):
+        p = {"merchant": name, "pay": "online", "fcy": False, "mcc": "5814", "today": D(9)}
+        rate, rule, _, _ = engine.rate_card(card, rules, set(), p)
+        assert rule is not None and rule["bucket"] in ("yuu", "yuu_full"), name
+    _, kf, kf_rules = wallet("uob_krisflyer_cc")
+    p = {"merchant": "FP*FOOD PANDA", "pay": "online", "fcy": False, "mcc": None, "today": D(9)}
+    assert engine.rate_card(kf, kf_rules, set(), p)[1]["bucket"] == "accelerated"
+    # foodpanda counts as one of the 4 different yuu shops
+    shops = [b for b in CJ["dbs_yuu_visa_card"]["buckets"] if b["id"] == "yuu_full"][0]["match"]["min_shops"]["shops"]
+    assert engine._re_any([shops["foodpanda"]], "FP*FOOD PANDA")
+
+
+def test_yuu_month_target_shops_and_shared_limit():
+    """DBS yuu: 10 mpd at yuu shops for the whole calendar month once the card has S$800 of eligible spend AND
+    purchases at 4 different yuu shops; 2.78 otherwise; one 28,800-point limit (S$822.86 at 10 mpd); 0.14 elsewhere."""
+    cid = "dbs_yuu_visa_card"
+
+    def month(spec):
+        w, _, _ = wallet(cid)
+        lines = [line(cid, d, a, merchant=m, mcc=c, pay="tap") for d, a, m, c in spec]
+        return round(replay.run(w, lines, [cid], [cid])[1]["actual"], 1)
+    other = [(1, 900, "NTUC FAIRPRICE", "5411")]
+    four = [(3, 100, "FP*FOOD PANDA", "5814"), (4, 100, "GIANT HYPERMARKET", "5411"), (5, 50, "GUARDIAN HEALTH", "5912"),
+            (6, 50, "7-ELEVEN", "5499")]
+    assert month(other + four) == 900 * 0.14 + 300 * 10                       # target met: all of it at 10
+    assert month(other + four[:3]) == round(900 * 0.14 + 250 * 2.78, 1)       # 3 shops only
+    assert month([(1, 300, "NTUC FAIRPRICE", "5411")] + four) == round(300 * 0.14 + 300 * 2.78, 1)   # under S$800
+    big = other + [(3, 700, "FP*FOOD PANDA", "5814")] + four[1:]               # S$900 at yuu shops: over the limit
+    assert month(big) == round(900 * 0.14 + 822.86 * 10 + (900 - 822.86) * 0.14, 1)
+    # the same shop twice is one shop: foodpanda + pandamart + 2 others is 3
+    assert month(other + [(3, 100, "FP*FOOD PANDA", "5814"), (4, 50, "PANDAMART", "5411")] + four[1:3]) == \
+        round(900 * 0.14 + 300 * 2.78, 1)

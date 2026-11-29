@@ -9,6 +9,7 @@ Secrets (app password, model key, bot token) are write-only: the pages say "set"
 An API token is shown once, when it is made; only its SHA-256 is kept."""
 import html
 import json
+import re
 
 import datetime
 
@@ -561,15 +562,39 @@ def fixes_section(conn, person):
         fixes = ingest.settings(conn, person["id"]).get("fixes") or {}
     except crypto.Unavailable:
         return ""
-    out = [f"<h2 id=fixes>Corrections</h2><p class=muted>{len(fixes)} shop(s) corrected. A correction is made on a purchase under "
-           "<a href=/spend/lines>Transactions</a> (\"Fix this purchase\"): the currency it was charged in and the shop type. "
-           "It counts for every purchase at that shop. Stored encrypted.</p>"]
-    if fixes:
+    shops = {k: v for k, v in fixes.items() if not k.startswith("#")}
+    ids = {cid for v in shops.values() for cid in (v.get("mpd") or {})}
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM cards WHERE id = ANY(%s)", (list(ids) or [""],)).fetchall()}
+    out = [f"<h2 id=fixes>Corrections</h2><p class=muted>{len(shops)} shop(s) corrected. A correction is made on a purchase under "
+           "<a href=/spend/lines>Transactions</a> (\"Fix this purchase\"): the currency it was charged in, the shop type, and "
+           "the miles per S$ the card really gave. It counts for every purchase at that shop. Stored encrypted.</p>"]
+
+    def rates(v):
+        return [f"{o['rate']:g} miles per S$ on {names.get(cid, cid)}" + (f" (the rules gave {o['was']:g})" if o.get("was") is not None else "")
+                for cid, o in (v.get("mpd") or {}).items()]
+    if shops:
         rows = "".join(f"<div class=row><span class=grow>{e(v.get('name') or k)}<small class=w>"
-                       + " · ".join(x for x in ((f"charged in {v['currency']}" if v.get("currency") else ""),
-                                                (f"shop type {v['mcc']}" if v.get("mcc") else "")) if x)
-                       + f"</small></span><button class='quiet sm' name=forget value='{e(k)}'>Forget</button></div>" for k, v in sorted(fixes.items()))
+                       + e(" · ".join(x for x in ((f"charged in {v['currency']}" if v.get("currency") else ""),
+                                                  (f"shop type {v['mcc']}" if v.get("mcc") else ""), *rates(v)) if x))
+                       + f"</small></span><button class='quiet sm' name=forget value='{e(k)}'>Forget</button></div>" for k, v in sorted(shops.items()))
         out.append(f"<form method=post action=/settings/fixes><div class=list>{rows}</div></form>")
+    on = pipeline.learned(fixes)
+    off = [x.split("|", 1) for x in fixes.get(pipeline.NOLEARN) or []]
+    every = pipeline.learned({k: v for k, v in fixes.items() if k != pipeline.NOLEARN})
+    if every:
+        names.update({r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM cards WHERE id = ANY(%s)",
+                                                                ([c for c, _ in every] or [""],)).fetchall()})
+        rows = "".join(
+            f"<div class=row><span class=grow>{e(names.get(cid, cid))}, shop type {e(mcc)}<small class=w>{rate:g} miles per S$ from "
+            f"{n} of your shops{'' if (cid, mcc) in on else ' · switched off'}</small></span>"
+            f"<button class='quiet sm' name={'nolearn' if (cid, mcc) in on else 'learn'} value='{e(cid)}|{e(mcc)}'>"
+            f"{'Only those shops' if (cid, mcc) in on else 'Use for other shops'}</button></div>"
+            for (cid, mcc), (rate, n) in sorted(every.items()))
+        out.append("<h3 style='font-size:14px;margin:18px 0 4px'>Learned from your corrections</h3><p class=muted><small>When two "
+                   "or more of your shops of one type say the same miles per S$ on one card, the other shops of that type on that "
+                   "card get it too. A correction that disagrees with the app's rules usually means a rule needs fixing: "
+                   "tell the app's admin.</small></p>"
+                   f"<form method=post action=/settings/fixes><div class=list>{rows}</div></form>")
     return "".join(out)
 
 
@@ -577,7 +602,17 @@ def post_fixes(conn, form, person):
     key = (form.get("forget") or [""])[0]
     st = ingest.settings(conn, person["id"])
     fixes = dict(st.get("fixes") or {})
-    if fixes.pop(key, None) is not None:
+    changed = bool(key) and not key.startswith("#") and fixes.pop(key, None) is not None
+    for act in ("nolearn", "learn"):
+        v = (form.get(act) or [""])[0]
+        if re.fullmatch(r"[a-z0-9_]+\|\d{4}", v or ""):
+            off = [x for x in fixes.get(pipeline.NOLEARN) or [] if x != v] + ([v] if act == "nolearn" else [])
+            if off:
+                fixes[pipeline.NOLEARN] = off
+            else:
+                fixes.pop(pipeline.NOLEARN, None)
+            changed = True
+    if changed:
         st["fixes"] = fixes
         ingest.save_settings(conn, person["id"], st)
         conn.commit()

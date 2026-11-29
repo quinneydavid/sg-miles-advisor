@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.22
+- **Miles per S$ on a purchase.** "Fix this purchase" takes what the card really earned there, when the app's rules got it wrong. That purchase and every later one at that shop on that card count your figure. The purchase says "set by you", with what the rules gave beside it. Above the card's base rate it was a bonus, so it still takes its room from that bonus's monthly limit.
+  - **Learned:** when two or more of your shops of one type say the same miles per S$ on one card, and none says another, the other shops of that type on that card get it too ("learned from 2 of your corrections"). Settings › Corrections lists the learned rates, each with a button to keep it to those shops only.
+  - A correction that disagrees with the rules usually means a rule needs fixing. Settings › Corrections shows what the rules gave, so it can be passed on.
+- **foodpanda lines written "FP*FOOD PANDA"** (with a space) are recognised as foodpanda. They earned DBS yuu's 0.14 base rate instead of the yuu-shop 2.78 (10 with the monthly target), and missed KrisFlyer UOB's food-delivery bonus. foodpanda also counts again as one of yuu's 4 different shops. Past purchases are valued again: the bank's rule didn't change.
+- The DBS yuu rules are checked month by month in a new test: the S$800 card target and 4 different yuu shops for 10 mpd on the whole month, 2.78 otherwise, and the 28,800-point limit (S$822.86 at 10 mpd).
+
 ## 0.10.21
 - Pay says how to pay, not only which card. Atome, KrisPay and CardUp are ways to pay beside Apple Pay, tap, insert and online. Atome and KrisPay show where they list the shop; CardUp shows always.
   - **What the bank sees:** each way is costed that way. Atome: its own shop type 5999, online, in 3 parts. KrisPay: an online payment under the shop's own type, plus the shop's KrisPay miles (KrisFlyer UOB pays 3 mpd on it). CardUp: its own shop type 7399, plus its fee (the CardUp fee on the App page). Cards CardUp doesn't take are never suggested for it.
