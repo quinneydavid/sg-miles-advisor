@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.20
+- Statement PDFs that open without a password are read. Many banks encrypt their PDFs with an empty password: it only restricts printing or copying, and any PDF viewer opens them without asking. The app tried only the saved passwords and never the empty one. So such a PDF in the drop folder went to failed/ as "password-protected", and on the Statements page it was refused unless a password was typed.
+- A PDF set aside in failed/ because no saved password opened it goes back into the folder by itself once that could change: after a PDF password is saved, or after an update that opens PDFs better (this one). It is then read on the next run. Files that failed for another reason stay in failed/.
+
 ## 0.10.19
 - Wealthfolio matches a new card to its account in more cases:
   - **Last 4 digits:** an account whose name carries the card's last 4 digits, as saved on Settings (for example "Credit card 4321").

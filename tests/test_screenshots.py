@@ -243,3 +243,52 @@ def test_rows_above_the_first_date_heading_are_skipped(alice):
 
 def test_the_prompt_says_a_heading_dates_the_rows_below_it():
     assert "rows below it" in screenshots.READ and '"date": null' in screenshots.READ
+
+
+def locked_pdf(user_pw):
+    """A one-page PDF encrypted the way banks do: an owner password always, a user password only when given."""
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(200, 200)
+    w.encrypt(user_password=user_pw, owner_password="bank-owner-secret", algorithm="AES-128")
+    out = io.BytesIO()
+    w.write(out)
+    return out.getvalue()
+
+
+def test_a_pdf_encrypted_without_a_password_opens(alice, monkeypatch):
+    conn, ids, model, folder = alice
+    read = []
+    monkeypatch.setattr(statements, "start", lambda conn, person, data, pw, hint, wait=False: (read.append(pw) or 1, False))
+    st = ingest.settings(conn, "alice")
+    assert ingest.statement_file(conn, "alice", st, locked_pdf("")) == "statement read"
+    assert read == [""]
+    assert ingest.statement_file(conn, "alice", st, locked_pdf("S1234567A")) == "pdf password unknown"
+    st["pdf_passwords"] = ["S1234567A"]
+    assert ingest.statement_file(conn, "alice", st, locked_pdf("S1234567A")) == "statement read" and read[-1] == "S1234567A"
+    from pypdf import PdfReader
+    assert statements.opens(PdfReader(io.BytesIO(locked_pdf(""))), None)
+    assert not statements.opens(PdfReader(io.BytesIO(locked_pdf("x"))), "y")
+
+
+def test_pdfs_set_aside_for_a_password_are_tried_again_when_that_can_change(alice, monkeypatch):
+    conn, ids, model, folder = alice
+    monkeypatch.setattr(statements, "start", lambda conn, person, data, pw, hint, wait=False: (1, False))
+    (folder / "failed").mkdir()
+    # set aside by an older app: an empty-password PDF, one with a real password, and a file that failed otherwise
+    (folder / "failed" / "open.pdf").write_bytes(locked_pdf(""))
+    (folder / "failed" / "open.pdf.txt").write_text("The PDF is password-protected and none of your saved passwords opened it.\n")
+    (folder / "failed" / "nric.pdf").write_bytes(locked_pdf("S1234567A"))
+    (folder / "failed" / "nric.pdf.txt").write_text("The PDF is password-protected and none of your saved passwords opened it.\n")
+    (folder / "failed" / "scan.pdf").write_bytes(b"%PDF-1.4 nothing")
+    (folder / "failed" / "scan.pdf.txt").write_text("It couldn't be read. Try uploading it on the Statements page.\n")
+    stats = run(conn)
+    assert stats["statement read"] == 1 and stats["pdf password unknown"] == 1
+    assert (folder / "done" / "open.pdf").exists() and (folder / "failed" / "nric.pdf").exists()
+    assert (folder / "failed" / "scan.pdf").exists()                     # other failures stay where they are
+    assert run(conn)["pdf password unknown"] == 0                         # not tried again on every run
+    st = ingest.settings(conn, "alice")
+    st["pdf_passwords"] = ["S1234567A"]                                   # a password saved later: tried once more
+    ingest.save_settings(conn, "alice", st)
+    conn.commit()
+    assert run(conn)["statement read"] == 1 and (folder / "done" / "nric.pdf").exists()

@@ -23,10 +23,19 @@ BOOST_ACCOUNTS = {"uob_lady_savings": "UOB Lady's Savings balance"}
 NOISE, words, ShopIndex = pipeline.NOISE, pipeline.words, pipeline.ShopIndex   # they live with the shared clean-up
 
 
+def opens(r, password):
+    """Decrypt a PdfReader with this password. Many bank statements are encrypted with an empty password (it only
+    restricts printing or copying; any viewer opens them without asking), so the empty one is tried first."""
+    for pw in dict.fromkeys(["", password or ""]):
+        if r.decrypt(pw):
+            return True
+    return False
+
+
 def pdf_text(data, password):
     r = PdfReader(io.BytesIO(data))
     if r.is_encrypted:
-        if not password or not r.decrypt(password):
+        if not opens(r, password):
             raise ValueError("The PDF is password-protected: enter its password (usually your NRIC or date of birth).")
     text = "\n".join((p.extract_text() or "") for p in r.pages)
     if len(text.strip()) < 200:
