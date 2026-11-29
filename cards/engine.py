@@ -21,7 +21,10 @@ def _mcc_in(mcc, specs):
 
 
 def _re_any(patterns, text):
-    return any(re.search(p, text or "", re.I) for p in patterns or [])
+    """Shop-name patterns against the line's text. Underscores read as spaces: some banks join the words with them
+    (SIA_SGP_SGD_SGD_ECOM), and to a pattern's word edge (\\b) an underscore is part of the word, so \\bSIA\\b missed it."""
+    text = (text or "").replace("_", " ")
+    return any(re.search(p, text, re.I) for p in patterns or [])
 
 
 def applies(match, p):

@@ -97,3 +97,22 @@ def test_guessed_lines_get_a_check_badge_and_one_tap_answers(pg, monkeypatch):
     assert back == "/spend/lines?show=check"
     _, body = spendweb.lines_page(conn, {}, me)
     assert ">Check</span>" not in body and "paid: Online (your answer for this shop)" in body
+
+
+def test_a_shop_behind_paypal_is_its_own_shop():
+    from cards import pipeline
+    assert pipeline.shop_key("PAYPAL *B1FLORIST SINGAPORE SGP") == "B1FLORIST"
+    assert pipeline.shop_key("PAYPAL *STEAM GAMES 4029357733") == "STEAM GAMES"
+    assert pipeline.shop_key("ATOME* UNIQLO ORCHARD") == "UNIQLO ORCHARD"
+    assert pipeline.shop_key("PAYPAL *") == "PAYPAL"                      # nothing after it: PayPal it is
+    assert pipeline.shop_key("GRAB*A-8812345 SINGAPORE SG") == "GRAB"      # reference numbers still left out
+    assert pipeline.shop_key("SIA_SGP_SGD_SGD_ECOM") == "SIA ECOM"
+    # a fix saved for one PayPal shop is not every PayPal shop's
+    fixes = {}
+    pipeline.remember_fix(fixes, "PAYPAL *B1FLORIST SINGAPORE SGP", mcc="5992")
+    assert pipeline.fix({"merchant": "PAYPAL *B1FLORIST SINGAPORE SGP"}, fixes)["mcc"] == "5992"
+    assert "mcc" not in pipeline.fix({"merchant": "PAYPAL *NETFLIX"}, fixes)
+    # an answer saved under the older key still counts, until it is saved again
+    old = {"ZARA": {"mcc": "5651"}}
+    assert pipeline.fix({"merchant": "ZARA 1234"}, old)["mcc"] == "5651"
+    assert "mcc" not in pipeline.fix({"merchant": "PAYPAL *ZARA"}, {"PAYPAL": {"mcc": "5651"}})   # old PayPal-wide one: not used

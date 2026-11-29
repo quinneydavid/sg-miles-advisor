@@ -764,6 +764,13 @@ def mcc_page(conn, code, person):
 
 
 PAY = [("mobile", "Apple Pay"), ("tap", "Tap card"), ("online", "Online / in app"), ("insert", "Insert")]
+# services paid through: each changes what the bank sees (via), so each is costed as its own way to pay
+SERVICES = [("atome", "Atome"), ("kris", "KrisPay"), ("cardup", "CardUp")]
+WAYS = PAY + SERVICES
+IN_SHOP = ("mobile", "tap", "insert")
+# bills people pay through CardUp: utilities, telco, insurance, rent, education, hospitals and doctors, government and
+# tax, condo and other associations. CardUp is compared only for these (or a shop type not known)
+BILLS = ["4814", "4899", "4900", "6300", "6381", "6513", "8011", "8062", "8099", "8211-8299", "8641", "8699", "9211-9402"]
 METHODS = [("mobile", "Phone or watch only"), ("mixed", "Phone, sometimes the card"), ("tap", "The physical card")]
 
 
@@ -947,12 +954,117 @@ def kris_panel(conn, person, hit, amt, p, direct, room):
             f"<p class=muted><small>{e(KRIS_TIP)} Kris+ rates from MainlyMiles' monthly list.</small></p></div>")
 
 
+CARDUP_TIP = ("CardUp pays the bill for you by bank transfer and charges your card under its own shop type (7399), "
+              "whatever the bill is, plus its fee. Some cards give only their base rate or nothing there, and some are "
+              "not taken (Maybank XL).")
+
+
+def via(p, way):
+    """The purchase as the bank sees it when paid this way. Atome: its own shop type 5999, online. KrisPay (inside the
+    Kris+ app): an online payment under the shop's own type, on a line that names Kris+. CardUp: its own shop type
+    7399, online. The rest is how the card itself is used (pay)."""
+    shop = p.get("merchant") or ""
+    if way == "atome":
+        return dict(p, mcc="5999", pay="online", merchant="ATOME")
+    if way == "kris":
+        return dict(p, pay="online", merchant=f"KRISPAY {shop}".strip())
+    if way == "cardup":
+        return dict(p, mcc="7399", pay="online", merchant=f"CARDUP {shop}".strip())
+    return dict(p, pay=way)
+
+
+def best_held(conn, person, q, room):
+    """The person's best miles card for purchase q (by miles for its price, else by rate), or None."""
+    r = [x for x in engine.rank(conn, q, set(person["held_cards"]), person["excluded_banks"], person["boost_amounts"], room)
+         if x["held"] and x["card"]["kind"] != "cashback" and x["value"] > 0]
+    return max(r, key=(lambda x: x["amt"]["earned"]) if q.get("amount") else (lambda x: x["rate"]), default=None)
+
+
+def ways_here(merchant, choices, slug, hit, fcy, mcc_only, mcc=None):
+    """The ways to pay worth comparing here: the card's own ways the shop takes (an online shop: online; a shop with
+    tills: the ways this person pays in a shop), then Atome and KrisPay where they list the shop, and CardUp (for a bill,
+    in Singapore dollars)."""
+    ch = (merchant or {}).get("channel")
+    keep = {"online"} if ch == "online" else set(IN_SHOP) if ch == "in_person" else {k for k, _ in choices}
+    own = [k for k, _ in choices if k in keep] or ["online"]
+    bill = mcc is None or engine._mcc_in(mcc, BILLS)
+    return own + (["atome"] if slug else []) + (["kris"] if hit else []) + (["cardup"] if bill and not fcy else [])
+
+
+def compare_ways(conn, person, p, ways, amt, room, kris_mpd=None):
+    """Each way to pay with the person's best card for it: [{way, name, card, cards, miles, fee, cpm, note}], free ways by
+    miles (for the price, else per S$), CardUp last (it costs a fee: its miles are priced in cents each instead).
+    Atome with a price: the 1st third on this month's bonus limit left, the next two on the next months' full limits."""
+    names, fee_pct = dict(WAYS), config.number("cardup_fee")
+    out = []
+    for w in ways:
+        q = via(p, w)
+        row = {"way": w, "name": names[w], "card": None, "cards": [], "miles": 0.0, "fee": None, "cpm": None, "note": ""}
+        if w == "atome" and amt:
+            third = round(amt / 3, 2)
+            q = dict(q, amount=third)
+            now, later = best_held(conn, person, q, room), best_held(conn, person, q, None)
+            if now and later:
+                row.update(card=now, cards=list(dict.fromkeys([now["card"]["name"], later["card"]["name"]])),
+                           miles=now["amt"]["earned"] + 2 * later["amt"]["earned"], note="3 parts, a month apart")
+        else:
+            b = best_held(conn, person, q, room)
+            if b:
+                row.update(card=b, cards=[b["card"]["name"]], miles=b["amt"]["earned"] if amt else b["rate"])
+        if w == "kris" and kris_mpd:
+            row["miles"] += kris_mpd * (amt or 1)
+            row["note"] = f"incl. {num(kris_mpd)} KrisPay mile{'' if kris_mpd == 1 else 's'} per S$"
+        if w == "atome" and not amt:
+            row["note"] = "3 parts, a month apart"
+        if w == "cardup":
+            row["fee"] = fee_pct * (amt or 1)
+            row["cpm"] = row["fee"] * 100 / row["miles"] if row["miles"] else None
+            row["note"] = f"{fee_pct * 100:.2f}% fee" + (f" ({money(row['fee'])})" if amt else "")
+        out.append(row)
+    out.sort(key=lambda r: (r["way"] == "cardup", -r["miles"]))
+    return out
+
+
+def ways_panel(rows, pay, amt, base_q, merchant):
+    """How to pay here: every way with its best card, the best free way first. Each row picks that way."""
+    if not any(r["card"] for r in rows) or (len(rows) < 2 and rows[0]["way"] == pay):
+        return ""
+    free = [r for r in rows if r["way"] != "cardup"]
+    top = free[0] if free and free[0]["miles"] > 0 else None
+    unit = "miles" if amt else "miles per S$"
+
+    def fmt(m):
+        return f"{m:,.0f}" if amt else num(m)
+    cur = next((r for r in rows if r["way"] == pay), None)
+    say = ""
+    if top and cur and top["way"] != pay and top["miles"] - cur["miles"] >= (1 if amt else 0.1):
+        more = top["miles"] - cur["miles"]
+        say = (f"<div class=hint>💡 Pay with <b>{e(top['name'])}</b> on {e(' / '.join(top['cards']))}: "
+               f"{fmt(more)} more {unit} than {e(cur['name'])}.</div>")
+    elif top and top["way"] == pay:
+        say = f"<div class=hint>✓ {e(top['name'])} is the best way to pay here.</div>"
+    up = next((r for r in rows if r["way"] == "cardup"), None)
+    if up and up["cpm"] is not None and not top:
+        say += (f"<div class=hint>No free way earns miles here. Through CardUp each mile costs about {up['cpm']:.1f}¢"
+                f"{' (under 1.5¢: worth it)' if up['cpm'] < 1.5 else ' (above 1.5¢: more than a mile is worth)'}.</div>")
+    m = f"&m={urllib.parse.quote(merchant['slug'])}" if merchant else ""
+    items = []
+    for r in rows:
+        tag = " <span class='chip ok'>best</span>" if top and r is top else (" <span class=chip>chosen</span>" if r["way"] == pay else "")
+        extra = (f" · {r['cpm']:.1f}¢ a mile" if r["cpm"] is not None else "")
+        items.append(f"<a class=row href='/?{base_q}{m}&pay={r['way']}'><span class=grow><b>{e(r['name'])}</b>{tag}"
+                     f"<small style='white-space:normal'>{e(' then '.join(r['cards']) or 'none of your cards earns miles this way')}"
+                     f"{' · ' + e(r['note']) if r['note'] else ''}{extra}</small></span>"
+                     f"<span class=r>{fmt(r['miles'])}<small>{unit}</small></span></a>")
+    return f"<h2>How to pay here</h2>{say}<div class=list>{''.join(items)}</div>"
+
+
 def lookup(conn, q, person):
     """Which card? Shop name or MCC + how you pay -> best card in your wallet, then the best in the catalogue.
     Changing how you pay re-asks at once (app.js) and keeps the chosen shop + MCC."""
     text = q.get("q", "").strip()[:80]
     choices, in_shop = pay_choices(person)
-    pay = q.get("pay") if q.get("pay") in dict(choices) else None
+    pay = q.get("pay") if q.get("pay") in dict(choices) or q.get("pay") in dict(SERVICES) else None
     fcy = q.get("fcy") == "1"
     cur = q.get("cur") if fcy and q.get("cur") in dict(CURRENCIES) else ""
     amt = price(q.get("amt"))
@@ -973,13 +1085,23 @@ def lookup(conn, q, person):
     if pay is None:   # the shop's own channel decides the default; in a shop, the way this person pays
         pay = "online" if merchant and merchant.get("channel") == "online" else in_shop
     chosen = q.get("mcc") if q.get("mcc") in mccs else (mccs[0] if mccs else None)
+    shop_name = merchant["name"] if merchant else text
+    by_mcc = bool(re.fullmatch(r"\d{4}", text))
+    slug = atome_slug(conn, shop_name) if text and not fcy and not by_mcc else None
+    hit = kris_hit(conn, shop_name) if text and not fcy and not by_mcc else None
+    if pay in ("atome", "kris") and not (slug if pay == "atome" else hit):
+        pay = "online" if merchant and merchant.get("channel") == "online" else in_shop   # not listed (any more)
+    shown_ways = list(choices) + [(k, v) for k, v in SERVICES if (k == "atome" and slug) or (k == "kris" and hit)
+                                  or (k == "cardup" and not fcy)]
+    if pay not in dict(shown_ways):
+        shown_ways.append((pay, dict(WAYS)[pay]))
     hidden = (f"<input type=hidden name=m value='{e(merchant['slug'])}'>" if merchant else "") + \
              (f"<input type=hidden name=mcc value='{e(chosen)}'>" if merchant and chosen and len(mccs) > 1 else "")
-    form = (f"<form class=stack method=get action=/ data-auto><input class=search type=search name=q value='{e(text)}' "
-            "placeholder='Shop name: FairPrice, Shopee…' autocomplete=off enterkeyhint=search"
-            f"{'' if text else ' autofocus'}>{hidden}<div class=seg>" +
+    form = (f"<form class=stack method=get action=/ data-auto><div class=searchrow><input class=search type=search name=q "
+            f"value='{e(text)}' placeholder='Shop name: FairPrice, Shopee…' autocomplete=off enterkeyhint=search"
+            f"{'' if text else ' autofocus'}><button>Check</button></div>{hidden}<div class=seg>" +
             "".join(f"<label><input type=radio name=pay value={k} {'checked' if k == pay else ''}><span>{v}</span></label>"
-                    for k, v in choices) +
+                    for k, v in shown_ways) +
             f"</div><label class=price>Price S$ <input name=amt type=text inputmode=decimal autocomplete=off enterkeyhint=go "
             f"data-go value='{e(f'{amt:,.2f}'.rstrip('0').rstrip('.') if amt else '')}' placeholder='optional'></label>"
             f"<label class=toggle><input type=checkbox name=fcy value=1 {'checked' if fcy else ''}> Overseas / foreign currency</label>" +
@@ -1003,8 +1125,9 @@ def lookup(conn, q, person):
             f"<a class=row href='/merchant?name={urllib.parse.quote(text)}'><span class=grow>None of these: add “{e(text)}”</span>"\
             "<span class=muted>+</span></a></div>"
         return "Which card?", body
-    p = {"mcc": chosen, "pay": pay, "fcy": fcy, "currency": cur, "merchant": merchant["name"] if merchant else text, "today": datetime.date.today(),
-         "amount": amt}
+    base_p = {"mcc": chosen, "pay": pay if pay in dict(PAY) else "online", "fcy": fcy, "currency": cur,
+              "merchant": shop_name, "today": datetime.date.today(), "amount": amt}
+    p = via(base_p, pay)
     other_types = ""
     if merchant:
         ch = {"online": "Online", "in_person": "In store", "both": "Online + in store"}.get(merchant.get("channel") or "", "")
@@ -1150,11 +1273,17 @@ def lookup(conn, q, person):
                 f"<small style='white-space:normal'>{e(why(x, bool(m)))}{extra}</small>{m}</span><span class=r>{rate_cell(x)}</span></a>")
 
     direct = mine[0] if mine else None   # the best of the person's cards paying direct (kept for the Atome comparison)
+    here = ways_here(merchant, choices, slug, hit, fcy, by_mcc, chosen)
+    here += [pay] if pay not in here else []
+    ways_html = ways_panel(compare_ways(conn, person, base_p, here, amt,
+                                        ctx["room"] if ctx else None, hit[1] if hit else None),
+                           pay, amt, urllib.parse.urlencode({k: v for k, v in urllib.parse.parse_qsl(base_q) if k != "pay"}),
+                           merchant) if mine else ""
     if mine and mine[0]["value"] == 0:
         body += ("<div class=panel style='margin-top:22px'><p><b>No bonus known here.</b></p><p class=muted>None of your cards "
                  "has a bonus for this shop or MCC, so use the one with the best everyday rate:</p></div>")
         mine.sort(key=lambda x: -float(x["card"]["base_sgd"] or 0))
-        body += "<div class=list style='margin-top:14px'>" + "".join(row(x) for x in mine[:5]) + "</div>"
+        body += "<div class=list style='margin-top:14px'>" + "".join(row(x) for x in mine[:5]) + "</div>" + ways_html
         mine = []
     elif mine:
         b = mine[0]
@@ -1176,17 +1305,26 @@ def lookup(conn, q, person):
                  f"<div class=rate>{num_part}<span>{unit_part}</span></div>{'<div class=ratesub>' + e(sub) + '</div>' if sub else ''}"
                  f"<p class=muted style='margin-top:8px'>{e(why(b, bool(meters(b))))}</p>{meters(b, True)}{hint}"
                  f"<p><small><a href='/card/{e(b['card']['id'])}'>About this card ›</a></small></p></div></div>")
-        body += split_hint(b, mine[1:], fcy)
+        if pay == "cardup" and b["card"]["kind"] != "cashback":
+            fee_pct = config.number("cardup_fee")
+            per = (fee_pct * amt * 100 / b["amt"]["earned"]) if amt and b["amt"]["earned"] else (fee_pct * 100 / b["rate"] if b["rate"] else None)
+            body += (f"<div class=hint>CardUp's fee is {fee_pct * 100:.2f}%{' (' + money(fee_pct * amt) + ')' if amt else ''}"
+                     + (f": each mile costs about {per:.1f}¢{' (under 1.5¢: worth it)' if per < 1.5 else ' (above 1.5¢: more than a mile is worth)'}" if per else "")
+                     + f". <small>{e(CARDUP_TIP)}</small></div>")
+        body += split_hint(b, mine[1:], fcy) + ways_html
         if len(mine) > 1:
             body += "<h2>Your next best cards here</h2><div class=list>" + "".join(row(x) for x in mine[1:5]) + "</div>"
     else:
         body += "<div class=panel style='margin-top:22px'><a href=/settings>Choose your cards</a> to get an answer from your wallet.</div>"
-    slug = atome_slug(conn, merchant["name"] if merchant else text) if not fcy and not re.fullmatch(r"\d{4}", text) else None
-    if slug:
-        body += atome_panel(conn, person, slug, amt, direct, ctx["room"] if ctx else None, chosen)
-    hit = kris_hit(conn, merchant["name"] if merchant else text) if not fcy and not re.fullmatch(r"\d{4}", text) else None
-    if hit:
-        body += kris_panel(conn, person, hit, amt, p, direct, ctx["room"] if ctx else None)
+    if slug or hit:   # the way through Atome / Kris+ spelled out, against the best card paying the shop itself
+        room_ = ctx["room"] if ctx else None
+        own = ways_here(merchant, choices, None, None, True, by_mcc)
+        direct = max((best_held(conn, person, via(base_p, w), room_) for w in own), default=None,
+                     key=lambda x: -1 if x is None else (x["amt"]["earned"] if amt else x["rate"]))
+        if slug:
+            body += atome_panel(conn, person, slug, amt, direct, room_, chosen)
+        if hit:
+            body += kris_panel(conn, person, hit, amt, base_p, direct, room_)
     body += other_types
     for w in boost_warnings(conn, person):
         body += f"<div class=hint style='margin-top:12px'>⚠️ {e(w)}</div>"
@@ -1209,7 +1347,7 @@ def lookup(conn, q, person):
     miles = [x for x in top if x["card"]["kind"] != "cashback"]
     miles.sort(key=lambda x: (-x["value"], not x["held"]))
     cash = sorted((x for x in top if x["card"]["kind"] == "cashback"), key=lambda x: -x["value"])
-    where = (f"{'this MCC' if not merchant else 'this shop'}, paying by {dict(PAY)[pay]}{' overseas' if fcy else ''}"
+    where = (f"{'this MCC' if not merchant else 'this shop'}, paying by {dict(WAYS)[pay]}{' overseas' if fcy else ''}"
              + (f", for {money(amt)} (after each of your cards' bonus limit left)" if amt else ""))
     if miles:
         lst = miles if show_all else miles[:12]
@@ -1296,7 +1434,7 @@ def api_lookup(conn, q, person):
     """Which card for a shop or MCC: the shop's MCC(s), the best of the person's cards (with boosts, caps shown) and the
     best cards anywhere. Same logic as the Which card? page."""
     text = (q.get("q") or "").strip()[:80]
-    pay = q.get("pay") if q.get("pay") in dict(PAY) else None
+    pay = q.get("pay") if q.get("pay") in dict(WAYS) else None
     cur = str(q.get("cur") or "").upper()[:3]
     cur = cur if re.fullmatch(r"[A-Z]{3}", cur) and cur != "SGD" else ""
     fcy = q.get("fcy") in ("1", "true", "yes") or bool(cur)
@@ -1324,8 +1462,9 @@ def api_lookup(conn, q, person):
     if not merchant and not chosen and matches:
         out["answer"] = "several shops match: ask which one, or retry with the exact name"
         return out
-    p = {"mcc": chosen, "pay": pay, "fcy": fcy, "currency": cur, "merchant": merchant["name"] if merchant else text, "today": datetime.date.today(),
-         "amount": amt}
+    base_p = {"mcc": chosen, "pay": pay if pay in dict(PAY) else "online", "fcy": fcy, "currency": cur,
+              "merchant": merchant["name"] if merchant else text, "today": datetime.date.today(), "amount": amt}
+    p = via(base_p, pay)
     ctx = wallet_context(conn, person) if amt else None   # a price needs this period's bonus limit left
     ranked = engine.rank(conn, p, set(person["held_cards"]), person["excluded_banks"], person["boost_amounts"],
                          ctx["room"] if ctx else None)
@@ -1358,6 +1497,14 @@ def api_lookup(conn, q, person):
     kh = kris_hit(conn, merchant["name"] if merchant else text) if text and not re.fullmatch(r"\d{4}", text) else None
     out["kris_plus"] = ({"listed": True, "shop": kh[0], "krispay_mpd": kh[1], "krispay_mpd_lowest_outlet": kh[3],
                          "how": KRIS_TIP} if kh else {"listed": False})
+    choices = pay_choices(person)[0]
+    ways = ways_here(merchant, choices, sl, kh, fcy, bool(re.fullmatch(r"\d{4}", text)), chosen)
+    ways += [pay] if pay and pay not in ways else []
+    out["ways"] = [{"way": r["way"], "name": r["name"], "cards": r["cards"],
+                    ("miles" if amt else "miles_per_sgd"): round(r["miles"], 2), "note": r["note"] or None,
+                    **({"fee": round(r["fee"], 2), "cents_per_mile": round(r["cpm"], 2) if r["cpm"] else None} if r["way"] == "cardup" else {})}
+                   for r in compare_ways(conn, person, base_p, ways, amt, ctx["room"] if ctx else None, kh[1] if kh else None)
+                   if r["card"]]
     out["assumes"] = (("for_price splits the price at each of your cards' bonus limit left this period (from your real spend; "
                        "the full limit if none is known), before bank rounding" if amt else "bonus cap still has room")
                       + "; MCCs are public reports and can differ by outlet or payment app")

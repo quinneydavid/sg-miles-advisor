@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.21
+- Pay says how to pay, not only which card. Atome, KrisPay and CardUp are ways to pay beside Apple Pay, tap, insert and online. Atome and KrisPay show where they list the shop; CardUp shows always.
+  - **What the bank sees:** each way is costed that way. Atome: its own shop type 5999, online, in 3 parts. KrisPay: an online payment under the shop's own type, plus the shop's KrisPay miles (KrisFlyer UOB pays 3 mpd on it). CardUp: its own shop type 7399, plus its fee (the CardUp fee on the App page). Cards CardUp doesn't take are never suggested for it.
+  - **"How to pay here"** ranks every way with your best card for it (for the price, when one is entered) and names the best. Each row switches to that way. CardUp is listed last with what each mile costs, and is compared only for bills (utilities, telco, insurance, rent, education, medical, government and tax, condo fees) or a shop whose type isn't known.
+  - The bot's lookup answer lists the same ways.
+- Pay has a **Check** button beside the shop name; before, only the keyboard's Enter key started the search.
+- Shop names written with underscores match their card rules. A Singapore Airlines booking shows as SIA_SGP_SGD_SGD_ECOM: the KrisFlyer UOB rule looks for SIA as a word, and an underscore counted as part of the word. So it earned the 1.2 base rate instead of 3 mpd. Underscores now read as spaces for every shop-name rule, and past purchases are valued again.
+- A shop paid through PayPal (or Atome, KrisPay, Amaze, CardUp, ipaymy) is its own shop for saved answers. "PAYPAL *B1FLORIST" was saved as "Paypal", so a fix there applied to every PayPal purchase. The service in front is now skipped, and a word with a digit in it counts when it's mostly letters (B1FLORIST). Answers saved before still count, except one saved under a bare service name.
+
 ## 0.10.20
 - Statement PDFs that open without a password are read. Many banks encrypt their PDFs with an empty password: it only restricts printing or copying, and any PDF viewer opens them without asking. The app tried only the saved passwords and never the empty one. So such a PDF in the drop folder went to failed/ as "password-protected", and on the Statements page it was refused unless a password was typed.
 - A PDF set aside in failed/ because no saved password opened it goes back into the folder by itself once that could change: after a PDF password is saved, or after an update that opens PDFs better (this one). It is then read on the next run. Files that failed for another reason stay in failed/.
