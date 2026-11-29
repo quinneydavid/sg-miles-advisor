@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.21
+- Pay says how to pay, not only which card. Atome, KrisPay and CardUp are ways to pay beside Apple Pay, tap, insert and online. Atome and KrisPay show where they list the shop; CardUp shows always.
+  - **What the bank sees:** each way is costed that way. Atome: its own shop type 5999, online, in 3 parts. KrisPay: an online payment under the shop's own type, plus the shop's KrisPay miles (KrisFlyer UOB pays 3 mpd on it). CardUp: its own shop type 7399, plus its fee (the CardUp fee on the App page). Cards CardUp doesn't take are never suggested for it.
+  - **"How to pay here"** ranks every way with your best card for it (for the price, when one is entered) and names the best. Each row switches to that way. CardUp is listed last with what each mile costs, and is compared only for bills (utilities, telco, insurance, rent, education, medical, government and tax, condo fees) or a shop whose type isn't known.
+  - The bot's lookup answer lists the same ways.
+- Pay has a **Check** button beside the shop name; before, only the keyboard's Enter key started the search.
+
 ## 0.10.20
 - Statement PDFs that open without a password are read. Many banks encrypt their PDFs with an empty password: it only restricts printing or copying, and any PDF viewer opens them without asking. The app tried only the saved passwords and never the empty one. So such a PDF in the drop folder went to failed/ as "password-protected", and on the Statements page it was refused unless a password was typed.
 - A PDF set aside in failed/ because no saved password opened it goes back into the folder by itself once that could change: after a PDF password is saved, or after an update that opens PDFs better (this one). It is then read on the next run. Files that failed for another reason stay in failed/.

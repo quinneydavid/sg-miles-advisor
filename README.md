@@ -42,6 +42,12 @@ page names the card to use now, its rate, and how much of its bonus cap is left 
 are listed underneath, each with the condition that applies, such as a minimum spend that has not been met yet.
 The page is made for a phone at the till.
 
+It also says how to pay. Besides the card itself (Apple Pay, tap, chip, online), a payment can go through Atome
+(pay in 3), KrisPay (inside the Kris+ app) or CardUp (bills). Each changes what the bank sees: Atome's own shop type,
+an online Kris+ payment that also earns the shop's KrisPay miles, or CardUp's shop type plus its fee. "How to pay
+here" ranks every way with your best card for it and names the best one. Atome and KrisPay are offered where they
+list the shop; CardUp is compared for bills, with what each mile costs.
+
 ### Caps, minimum spends and fees
 
 The Wallet page shows every bonus cap for the current period with the amount used and the room left, and every
