@@ -95,10 +95,46 @@ def place_of(text):
     return (text or "").split(" | ")[0].strip()
 
 
+# a payment service in front of the shop's name ('PAYPAL *B1FLORIST'): the shop is what follows it
+WRAPPER = re.compile(r"^\s*(?:PAYPAL|PP|AMAZE|ATOME|KRIS\s*\+|KRIS\s*PAY|KRISPAY|KRIS\s*PLUS|IPAYMY|CARDUP)\s*\*\s*", re.I)
+
+
 def shop_key(merchant):
     """The shop a line belongs to, for the person's saved answers: its first two words, without reference numbers
-    and place noise ('GRAB*A-8812345 SINGAPORE SG' and 'Grab* A-771' are the same shop)."""
+    and place noise ('GRAB*A-8812345 SINGAPORE SG' and 'Grab* A-771' are the same shop). A payment service in front
+    is skipped ('PAYPAL *B1FLORIST SINGAPORE' is the florist, not every PayPal shop). A word with digits counts when it
+    is mostly letters (B1FLORIST), not when it is mostly a number (A8812345)."""
+    m = WRAPPER.match(merchant or "")
+    if m and _key_words(merchant[m.end():]):
+        merchant = merchant[m.end():]
+    return " ".join(_key_words(merchant)[:2])
+
+
+def _key_words(text):
+    return [w for w in words(text) if len(w) > 1 and sum(c.isdigit() for c in w) * 2 < sum(c.isalpha() for c in w)]
+
+
+def old_shop_key(merchant):
+    """The key before 0.10.21 (words with any digit left out, payment services kept): answers saved under it still count."""
     return " ".join([w for w in words(merchant) if len(w) > 1 and not any(ch.isdigit() for ch in w)][:2])
+
+
+def _drop_old(d, merchant, key):
+    """A shop's answer is saved again (or cleared): the one under its older key goes, so it can't still apply."""
+    old = old_shop_key(merchant)
+    if old and old != key and not WRAPPER.match(merchant or ""):
+        d.pop(old, None)
+
+
+def saved_for(d, merchant):
+    """The person's saved answer for this line's shop: under its key, else under the older key, unless that older key
+    was only a payment service's name (every PayPal shop shared one)."""
+    if not d:
+        return None
+    hit = d.get(shop_key(merchant))
+    if hit is None and not WRAPPER.match(merchant or ""):
+        hit = d.get(old_shop_key(merchant))
+    return hit
 
 
 class ShopIndex:
@@ -240,7 +276,7 @@ def paid(line, memory):
     stated = ch if src == "source" and ch in STATED else None
     if stated and stated != "contactless":
         return PAY_OF[stated], "bank"
-    mem = memory.get(shop_key(line.get("merchant"))) if memory else None
+    mem = saved_for(memory, line.get("merchant"))
     if mem and str(line.get("date") or "9999") >= str(mem.get("since") or "") and mem.get("ch") in PAY_OF:
         if not (stated == "contactless" and mem["ch"] in ("online", "insert")):   # a tap is a tap
             return PAY_OF[mem["ch"]], "you"
@@ -257,6 +293,7 @@ def remember(memory, merchant, ch, line_date=None, today=None):
     key = shop_key(merchant)
     if not key:
         return None
+    _drop_old(memory, merchant, key)
     if ch not in PAY_OF:
         memory.pop(key, None)
         return key
@@ -279,7 +316,7 @@ def fix(line, fixes):
     """Apply the person's saved correction for the line's shop (fixes: {shop key: {"currency", "mcc", ...}}), in place.
     A correction counts for every purchase at that shop, earlier ones too: what currency a shop charges in and what
     kind of shop it is do not change with the date. -> the line."""
-    f = fixes.get(shop_key(line.get("merchant"))) if fixes else None
+    f = saved_for(fixes, line.get("merchant"))
     if not f:
         return line
     cur = f.get("currency")
@@ -299,6 +336,7 @@ def remember_fix(fixes, merchant, currency=None, mcc=None):
     key = shop_key(merchant)
     if not key:
         return None
+    _drop_old(fixes, merchant, key)
     entry = {}
     if currency in CURRENCIES:
         entry["currency"] = currency

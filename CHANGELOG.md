@@ -7,6 +7,7 @@
   - The bot's lookup answer lists the same ways.
 - Pay has a **Check** button beside the shop name; before, only the keyboard's Enter key started the search.
 - Shop names written with underscores match their card rules. A Singapore Airlines booking shows as SIA_SGP_SGD_SGD_ECOM: the KrisFlyer UOB rule looks for SIA as a word, and an underscore counted as part of the word. So it earned the 1.2 base rate instead of 3 mpd. Underscores now read as spaces for every shop-name rule, and past purchases are valued again.
+- A shop paid through PayPal (or Atome, KrisPay, Amaze, CardUp, ipaymy) is its own shop for saved answers. "PAYPAL *B1FLORIST" was saved as "Paypal", so a fix there applied to every PayPal purchase. The service in front is now skipped, and a word with a digit in it counts when it's mostly letters (B1FLORIST). Answers saved before still count, except one saved under a bare service name.
 
 ## 0.10.20
 - Statement PDFs that open without a password are read. Many banks encrypt their PDFs with an empty password: it only restricts printing or copying, and any PDF viewer opens them without asking. The app tried only the saved passwords and never the empty one. So such a PDF in the drop folder went to failed/ as "password-protected", and on the Statements page it was refused unless a password was typed.
