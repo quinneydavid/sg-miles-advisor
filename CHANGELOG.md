@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.23
+- **Pay finds shops however their name is typed.** The shop list (about 4,700 shops from the public miles wiki) was searched for the exact letters typed, so "Fair Price" found nothing: the list writes it "NTUC Fairprice" and "FairPrice Xtra". Spaces, capitals and punctuation no longer count ("McDonald's" finds Mcdonalds, "7 eleven" 7-Eleven), the words can come in any order, and the closest whole-word names come first.
+  - **Did you mean?** When nothing matches, near spellings are offered ("Fairpirce", "Starbuks", "Uniqclo").
+  - "Which one?" shows each shop's type by name (5411 Grocery Stores…), and how many other types its outlets are filed under.
+- **A new search after picking a shop is a new search.** After a shop was picked from "Which one?", the form kept that shop, so typing another name and pressing Check showed the first shop again. A new name now starts a new search. Changing how you pay still keeps the shop.
+- The bot's shop and lookup answers use the same search.
+
 ## 0.10.22
 - **Miles per S$ on a purchase.** "Fix this purchase" takes what the card really earned there, when the app's rules got it wrong. That purchase and every later one at that shop on that card count your figure. The purchase says "set by you", with what the rules gave beside it. Above the card's base rate it was a bonus, so it still takes its room from that bonus's monthly limit.
   - **Learned:** when two or more of your shops of one type say the same miles per S$ on one card, and none says another, the other shops of that type on that card get it too ("learned from 2 of your corrections"). Settings › Corrections lists the learned rates, each with a button to keep it to those shops only.

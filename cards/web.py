@@ -1059,6 +1059,77 @@ def ways_panel(rows, pay, amt, base_q, merchant):
     return f"<h2>How to pay here</h2>{say}<div class=list>{''.join(items)}</div>"
 
 
+def shop_norm(s):
+    """A shop name as a search sees it: lower case letters and digits only, so "Fair Price", "FAIRPRICE" and "Fair-Price"
+    are one name, and "McDonald's" is "mcdonalds"."""
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def _shop_words(s):
+    return re.findall(r"[a-z0-9]+", (s or "").lower().replace("'", "").replace("\u2019", ""))
+
+
+def _runs(words):
+    """Every run of neighbouring words glued together: "ntuc fair price" -> ntuc, ntucfair, fairprice, ..."""
+    return {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+
+
+_SHOP_NAMES = {"at": 0.0, "n": -1, "rows": []}
+
+
+def _all_shops(conn):
+    """Every shop's slug, name and search forms, kept for ten minutes (a few thousand rows) for the near-spelling search."""
+    import time
+    n = conn.execute("SELECT count(*) AS n FROM merchants").fetchone()["n"]
+    if n != _SHOP_NAMES["n"] or time.time() - _SHOP_NAMES["at"] > 600:
+        rows = conn.execute("SELECT slug, name FROM merchants").fetchall()
+        _SHOP_NAMES.update(at=time.time(), n=n, rows=[(r["slug"], shop_norm(r["name"]), _runs(_shop_words(r["name"]))) for r in rows])
+    return _SHOP_NAMES["rows"]
+
+
+def find_shops(conn, text, limit=8):
+    """Shops for what was typed, best first -> (rows, exact, near).
+    Spaces, capitals and punctuation do not count ("Fair Price" finds NTUC Fairprice and FairPrice Xtra, "mcdonald's"
+    Mcdonalds, "7 11" 7-11), the words may come in any order, and when nothing matches a near spelling is offered
+    ("Fairpirce", near=True). exact: the first row is the shop meant (the same name, or the only match)."""
+    q = shop_norm(text)
+    if not q:
+        return [], False, False
+    words = list(dict.fromkeys(_shop_words(text)))
+    norm = "regexp_replace(lower(name), '[^a-z0-9]', '', 'g')"
+    where = f"{norm} LIKE %s" + (" OR (" + " AND ".join([f"{norm} LIKE %s"] * len(words)) + ")" if len(words) > 1 else "")
+    rows = conn.execute(f"SELECT * FROM merchants WHERE {where} LIMIT 400",
+                        [f"%{q}%"] + ([f"%{w}%" for w in words] if len(words) > 1 else [])).fetchall()
+    near = False
+    if not rows and len(q) >= 4:
+        import difflib
+        score = {}
+        for slug, n, runs in _all_shops(conn):
+            best = max((difflib.SequenceMatcher(None, q, r).ratio() for r in runs | {n}
+                        if abs(len(r) - len(q)) <= max(2, len(q) // 4)), default=0)
+            if best >= 0.8:
+                score[slug] = best
+        top = sorted(score, key=lambda k: -score[k])[:limit]
+        rows = sorted(conn.execute("SELECT * FROM merchants WHERE slug = ANY(%s)", (top,)).fetchall(),
+                      key=lambda r: (-score[r["slug"]], len(r["name"]))) if top else []
+        return rows, False, bool(rows)
+
+    def rank(r):
+        n = shop_norm(r["name"])
+        whole = q in _runs(_shop_words(r["name"]))         # "fairprice" is a word of "NTUC Fairprice", not a piece of one
+        return (n != q, r["source"] != "household", not whole, len(n) - len(q), r["name"])   # fewest extra letters next
+    rows = sorted(rows, key=rank)[:limit]
+    exact = bool(rows) and (shop_norm(rows[0]["name"]) == q or len(rows) == 1)
+    return rows, exact, near
+
+
+def shop_hint(mccs, kinds):
+    """The muted text beside a shop in "Which one?": its first shop type, and how many others it is filed under."""
+    if not mccs:
+        return "MCC unknown"
+    return (f"{mccs[0]} {(kinds.get(mccs[0]) or '')[:22]}".strip() + (f" +{len(mccs) - 1}" if len(mccs) > 1 else ""))
+
+
 def lookup(conn, q, person):
     """Which card? Shop name or MCC + how you pay -> best card in your wallet, then the best in the catalogue.
     Changing how you pay re-asks at once (app.js) and keeps the chosen shop + MCC."""
@@ -1068,17 +1139,17 @@ def lookup(conn, q, person):
     fcy = q.get("fcy") == "1"
     cur = q.get("cur") if fcy and q.get("cur") in dict(CURRENCIES) else ""
     amt = price(q.get("amt"))
-    merchant, mccs, matches = None, [], []
+    merchant, mccs, matches, near = None, [], [], False
     if text and re.fullmatch(r"\d{4}", text):
         mccs = [text]
     elif text:
-        if q.get("m"):
+        if q.get("m"):   # the shop picked from "Which one?"; a new name typed over it is a new search
             merchant = conn.execute("SELECT * FROM merchants WHERE slug = %s", (q["m"],)).fetchone()
+            if merchant and shop_norm(merchant["name"]) != shop_norm(text):
+                merchant = None
         if not merchant:
-            matches = conn.execute("(SELECT * FROM merchants WHERE lower(name) = lower(%s) ORDER BY source <> 'household') UNION ALL "
-                                   "(SELECT * FROM merchants WHERE name ILIKE %s AND lower(name) <> lower(%s) ORDER BY "
-                                   "source <> 'household', length(name) LIMIT 8)", (text, f"%{text}%", text)).fetchall()
-            if matches and (matches[0]["name"].lower() == text.lower() or len(matches) == 1):
+            matches, exact, near = find_shops(conn, text)
+            if exact:
                 merchant = matches[0]
         if merchant:
             mccs = list(merchant["mccs"])
@@ -1119,9 +1190,13 @@ def lookup(conn, q, person):
     base_q = urllib.parse.urlencode({"q": text, "pay": pay, **({"fcy": "1"} if fcy else {}), **({"cur": cur} if cur else {}),
                                      **({"amt": f"{amt:g}"} if amt else {})})
     if not merchant and matches:
-        body += "<h2>Which one?</h2><div class=list>" + "".join(
-            f"<a class=row href='/?{base_q}&m={urllib.parse.quote(x['slug'])}'><span class=grow>{e(x['name'])}</span>"
-            f"<span class=muted>{e(', '.join(x['mccs']) or 'MCC unknown')}</span></a>" for x in matches) + \
+        kinds = {r["mcc"]: r["name"] for r in conn.execute("SELECT mcc, name FROM mcc_codes WHERE mcc = ANY(%s)",
+                                                          ([x["mccs"][0] for x in matches if x["mccs"]] or [""],)).fetchall()}
+        body += f"<h2>{'Did you mean?' if near else 'Which one?'}</h2><div class=list>" + "".join(
+            f"<a class=row href='/?{urllib.parse.urlencode(dict(urllib.parse.parse_qsl(base_q), q=x['name']))}&m={urllib.parse.quote(x['slug'])}'>"
+            f"<span class=grow>{e(x['name'])}</span><span class=muted>"
+            f"{e(shop_hint(x['mccs'], kinds))}"
+            f"</span></a>" for x in matches) + \
             f"<a class=row href='/merchant?name={urllib.parse.quote(text)}'><span class=grow>None of these: add “{e(text)}”</span>"\
             "<span class=muted>+</span></a></div>"
         return "Which card?", body
@@ -1439,14 +1514,12 @@ def api_lookup(conn, q, person):
     cur = cur if re.fullmatch(r"[A-Z]{3}", cur) and cur != "SGD" else ""
     fcy = q.get("fcy") in ("1", "true", "yes") or bool(cur)
     amt = price(q.get("amt") or q.get("amount"))
-    merchant, mccs, matches = None, [], []
+    merchant, mccs, matches, near = None, [], [], False
     if re.fullmatch(r"\d{4}", text):
         mccs = [text]
     elif text:
-        matches = conn.execute("(SELECT * FROM merchants WHERE lower(name) = lower(%s) ORDER BY source <> 'household') UNION ALL "
-                               "(SELECT * FROM merchants WHERE name ILIKE %s AND lower(name) <> lower(%s) ORDER BY "
-                               "source <> 'household', length(name) LIMIT 8)", (text, f"%{text}%", text)).fetchall()
-        if matches and (matches[0]["name"].lower() == text.lower() or len(matches) == 1):
+        matches, exact, near = find_shops(conn, text)
+        if exact:
             merchant = matches[0]
             mccs = list(merchant["mccs"])
     if pay is None:
@@ -1513,9 +1586,8 @@ def api_lookup(conn, q, person):
 
 def api_shop(conn, q, person):
     text = (q.get("q") or "").strip()[:80]
-    rows = conn.execute("SELECT name, mccs, channel, source FROM merchants WHERE name ILIKE %s ORDER BY source <> 'household', "
-                        "length(name) LIMIT 15", (f"%{text}%",)).fetchall() if text else []
-    return {"query": text, "shops": [dict(r) for r in rows]}
+    rows = find_shops(conn, text, 15)[0] if text else []
+    return {"query": text, "shops": [{k: r[k] for k in ("name", "mccs", "channel", "source")} for r in rows]}
 
 
 def api_caps(conn, q, person):
