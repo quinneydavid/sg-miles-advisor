@@ -493,11 +493,29 @@ def kris_key(name):
     return "-".join(w for w in re.sub(r"[^a-z0-9]+", " ", name).split() if w not in ("singapore", "sg", "pte", "ltd"))
 
 
+def kris_items(page):
+    """The full list since Dec 2026: an inline JSON block, {"date": ..., "items": [{"n": shop, "r": mpd, "c": category}]}."""
+    for body in re.findall(r"<script[^>]*>\s*(\{.*?\})\s*</script>", page, re.S):
+        try:
+            items = json.loads(body).get("items")
+        except ValueError:
+            continue
+        if isinstance(items, list):
+            out = {html.unescape(i["n"]).strip()[:120]: float(i["r"]) for i in items
+                   if isinstance(i, dict) and i.get("n") and isinstance(i.get("r"), (int, float))}
+            if out:
+                return out
+    return {}
+
+
 def parse_kris(raw):
-    """MainlyMiles' Kris+ post -> [(name, mpd)]: the biggest two-column 'shop | N mpd' table on the page (the full
-    list; the summary tables are short)."""
-    best = {}
-    for tab in re.findall(r"<table.*?</table>", raw.decode("utf-8", "replace"), re.S):
+    """MainlyMiles' Kris+ post -> [(name, mpd)]: the inline JSON list, or on older posts the biggest two-column
+    'shop | N mpd' table (the full list; the summary tables are short)."""
+    page = raw.decode("utf-8", "replace")
+    best = kris_items(page)
+    if best:
+        return sorted(best.items())
+    for tab in re.findall(r"<table.*?</table>", page, re.S):
         out = {}
         for row in re.findall(r"<tr[^>]*>(.*?)</tr>", tab, re.S):
             cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]

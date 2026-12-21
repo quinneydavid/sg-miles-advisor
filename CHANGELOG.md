@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.24
+- Kris+ shops: MainlyMiles' December 2026 post keeps the full list in a data block instead of a table, so the weekly catalogue run stopped with "only 14 Kris+ shops read". Both forms are read now.
+
 ## 0.10.23
 - **Pay finds shops however their name is typed.** The shop list (about 4,700 shops from the public miles wiki) was searched for the exact letters typed, so "Fair Price" found nothing: the list writes it "NTUC Fairprice" and "FairPrice Xtra". Spaces, capitals and punctuation no longer count ("McDonald's" finds Mcdonalds, "7 eleven" 7-Eleven), the words can come in any order, and the closest whole-word names come first.
   - **Did you mean?** When nothing matches, near spellings are offered ("Fairpirce", "Starbuks", "Uniqclo").
