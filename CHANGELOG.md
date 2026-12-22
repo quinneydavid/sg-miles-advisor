@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.25
+- The weekly catalogue run tries a source again when it hits a database deadlock. Another job of the app starting at that moment applies the schema, which locks the same tables; the source was then marked failed until the next run.
+
 ## 0.10.24
 - Kris+ shops: MainlyMiles' December 2026 post keeps the full list in a data block instead of a table, so the weekly catalogue run stopped with "only 14 Kris+ shops read". Both forms are read now.
 
