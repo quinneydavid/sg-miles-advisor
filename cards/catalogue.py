@@ -19,6 +19,7 @@ import re
 import urllib.request
 from collections import Counter, defaultdict
 
+from psycopg.errors import DeadlockDetected
 from psycopg.types.json import Jsonb
 
 from . import __version__, config, db, store
@@ -560,9 +561,17 @@ def run(dry_run=False, only=None):
         for name, fn in SOURCES.items():
             if only and name != only:
                 continue
-            stats = Counter()
             try:
-                fn(conn, stats, today)
+                for attempt in (1, 2, 3):
+                    stats = Counter()
+                    try:
+                        fn(conn, stats, today)
+                        break
+                    except DeadlockDetected:   # another cards job started: applying the schema locks the same tables
+                        conn.rollback()
+                        if attempt == 3:
+                            raise
+                        print(f"{name}: deadlock with another job, trying again", flush=True)
                 if dry_run:
                     conn.rollback()
                 print(f"{name}: " + ", ".join(f"{k} {v}" for k, v in sorted(stats.items())), flush=True)
