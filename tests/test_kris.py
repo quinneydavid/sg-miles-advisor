@@ -12,6 +12,13 @@ def test_parse_kris_reads_the_alphabetical_table_only():
     assert catalogue.parse_kris(b"<p>nothing</p>") == []
 
 
+def test_parse_kris_reads_the_inline_json_list():
+    page = (b'<script>{"other": 1}</script><table><tr><td>Esso</td><td>9 mpd</td></tr></table>'
+            b'<script type="application/json">{"date":"16 Dec 2026","items":[{"n":"1-Arden","r":3,"c":"Dining","i":0},'
+            b'{"n":"A&amp;S Lighting","r":1.5,"c":"Retail","i":1}]}</script>')
+    assert catalogue.parse_kris(page) == [("1-Arden", 3.0), ("A&S Lighting", 1.5)]
+
+
 def test_kris_key_drops_the_outlet():
     assert catalogue.kris_key("8 Korean BBQ (The Central)") == "8-korean-bbq"
     assert catalogue.kris_key("Marks & Spencer Singapore") == "marks-spencer"
